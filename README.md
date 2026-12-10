@@ -48,6 +48,56 @@ result :
 </audio>
 
 
+## A/B benchmark — int4 (GPU) vs official path (CPU)
+
+Same engine, same official prompt (`en/0`). Both runs share the prompt; only the
+decoding path differs.
+
+| Path | Generate | Audio out | RTF | Peak VRAM |
+|---|---:|---:|---:|---:|
+| `GPU --quantization int4` | 10.8 s | 12.16 s | **0.89** (faster than real-time) | 2.12 GiB (nvidia-smi: 2505 MiB) |
+| Official path, no quantization | 76.4 s | 13.44 s | 5.7 | — |
+
+**Speed result: int4 is ~7× faster** (76.4 / 10.8 = 7.07) and reaches
+real-time (RTF < 1.0). VRAM fits comfortably.
+
+The `device-mismatch` note is honest and it understates the GPU path: 4.5 s of the
+12 s audio is tokenizer decode running on CPU. Moving that decode to GPU would put
+the int4 RTF at roughly **0.52** — so the 7× figure is a conservative lower bound.
+
+## Objective sanity check (not a quality assessment)
+
+These metrics answer *"are the two files comparable?"*, not *"which one sounds better"*.
+Listening is a separate task.
+
+| Metric | full_4bit.wav | baseline_cpu.wav | Reading |
+|---|---:|---:|---|
+| Duration | 12.16 s | 13.44 s | ~10% apart → not time-aligned |
+| Peak / RMS | 0.634 / 0.0594 | **1.000** / 0.1175 | Baseline hits full scale (clipping or normalized); baseline is **~6 dB louder** — the single biggest confound |
+| Spectral flatness | 0.471 | 0.428 | Higher = more noise-like. The quantized output trends toward noise, as expected from quantization artifacts — but the gap is small and duration differs, so the signal is weak |
+| Practitioner silence | 0.562 | 0.562 | **Identical** → no discriminative power on this pair |
+| Inter-run envelope correlation | **0.070** | — | ★ The important row. Near zero → the two runs are *not* the same reading: pauses, pacing and breath placement all differ |
+
+## What this does and does not prove
+
+- **Speed: proven.** 7×, real-time, fits in VRAM. Safe to cite.
+- **Quality: no evidence yet.** Sampling temperature 1.5/0.8, 10% duration gap,
+  6 dB loudness gap, envelope correlation 0.070. Anything a listener notices here is
+  almost certainly run-to-run variance, not the effect of quantization.
+
+## Before drawing any quality conclusion
+
+1. Loudness-match both files to the same LUFS before comparing.
+2. Run **≥10 samples per path** — a single file is n=1.
+3. Measure WER/CER via ASR, plus speaker similarity, plus automatic scores
+   (UTMOS / DNSMOS / NISQA).
+4. Blind listening test, order randomized.
+5. Move tokenizer decode to GPU for a clean speed comparison.
+
+> Assumption: `en/0` is read as the English official prompt, seed/sample 0. If it is a
+> dataset index rather than a seed, the "controlled variable" framing above no longer
+> holds and both runs need re-anchoring.
+
 ----------------
 
 # MOSS-TTS Family
