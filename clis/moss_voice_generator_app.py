@@ -9,7 +9,7 @@ import time
 import gradio as gr
 import numpy as np
 import torch
-from transformers import AutoModel, AutoProcessor
+from transformers import AutoModel, AutoProcessor, BitsAndBytesConfig
 
 # Disable the broken cuDNN SDPA backend
 torch.backends.cuda.enable_cudnn_sdp(False)
@@ -20,6 +20,7 @@ torch.backends.cuda.enable_math_sdp(True)
 
 MODEL_PATH = "OpenMOSS-Team/MOSS-VoiceGenerator"
 DEFAULT_ATTN_IMPLEMENTATION = "auto"
+DEFAULT_QUANTIZATION = "none"
 DEFAULT_MAX_NEW_TOKENS = 4096
 EXAMPLE_TEXTS_JSONL_PATH = (
     Path(__file__).resolve().parent.parent / "assets" / "text" / "moss_voice_generator_example_texts.jsonl"
@@ -100,10 +101,28 @@ def resolve_attn_implementation(requested: str, device: torch.device, dtype: tor
     return "eager"
 
 
+def build_quantization_config(quantization: str) -> "BitsAndBytesConfig | None":
+    requested_norm = (quantization or "").strip().lower()
+    if requested_norm in {"none", "no", ""}:
+        return None
+
+    if requested_norm in {"int4", "nf4", "4bit"}:
+        return BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_quant_type="nf4",
+        )
+    if requested_norm in {"int8", "8bit"}:
+        return BitsAndBytesConfig(load_in_8bit=True)
+
+    raise ValueError(f"Unknown quantization={quantization!r} (use none, int4 or int8).")
+
+
 @functools.lru_cache(maxsize=1)
-def load_backend(model_path: str, device_str: str, attn_implementation: str):
+def load_backend(model_path: str, device_str: str, attn_implementation: str, quantization: str):
     device = torch.device(device_str if torch.cuda.is_available() else "cpu")
     dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    quantization_config = build_quantization_config(quantization)
     resolved_attn_implementation = resolve_attn_implementation(
         requested=attn_implementation,
         device=device,
@@ -116,7 +135,10 @@ def load_backend(model_path: str, device_str: str, attn_implementation: str):
         normalize_inputs=True,
     )
     if hasattr(processor, "audio_tokenizer"):
-        processor.audio_tokenizer = processor.audio_tokenizer.to(device)
+        # The audio tokenizer stays on CPU while the model is quantized: it is far
+        # too large for small-VRAM GPUs, and decode_audio_codes() moves codes to it.
+        tokenizer_device = "cpu" if quantization_config is not None else device
+        processor.audio_tokenizer = processor.audio_tokenizer.to(tokenizer_device)
 
     model_kwargs = {
         "trust_remote_code": True,
@@ -124,6 +146,12 @@ def load_backend(model_path: str, device_str: str, attn_implementation: str):
     }
     if resolved_attn_implementation:
         model_kwargs["attn_implementation"] = resolved_attn_implementation
+    if quantization_config is not None:
+        # Quantize on CPU first: from_pretrained materializes full-precision tensors
+        # on the target device, which would OOM before the compressed weights land.
+        model_kwargs["quantization_config"] = quantization_config
+        model_kwargs["device_map"] = "cpu"
+        model_kwargs["low_cpu_mem_usage"] = True
 
     model = AutoModel.from_pretrained(model_path, **model_kwargs).to(device)
     model.eval()
@@ -154,12 +182,14 @@ def run_inference(
     model_path: str,
     device: str,
     attn_implementation: str,
+    quantization: str,
 ):
     started_at = time.monotonic()
     model, processor, torch_device, sample_rate = load_backend(
         model_path=model_path,
         device_str=device,
         attn_implementation=attn_implementation,
+        quantization=quantization,
     )
 
     conversations = build_conversation(
@@ -349,6 +379,7 @@ def build_demo(args: argparse.Namespace):
                 model_path=args.model_path,
                 device=args.device,
                 attn_implementation=args.attn_implementation,
+                quantization=args.quantization,
             ),
             inputs=[
                 text,
@@ -369,6 +400,9 @@ def main():
     parser.add_argument("--model_path", type=str, default=MODEL_PATH)
     parser.add_argument("--device", type=str, default="cuda:0")
     parser.add_argument("--attn_implementation", type=str, default=DEFAULT_ATTN_IMPLEMENTATION)
+    parser.add_argument("--quantization", type=str, default=DEFAULT_QUANTIZATION,
+                        choices=["none", "int4", "int8"],
+                        help="bitsandbytes weight quantization; keeps the audio tokenizer on CPU")
     parser.add_argument("--host", type=str, default="0.0.0.0")
     parser.add_argument("--port", type=int, default=7862)
     parser.add_argument("--share", action="store_true")
@@ -385,13 +419,15 @@ def main():
 
     preload_started_at = time.monotonic()
     print(
-        f"[Startup] Preloading backend: model={args.model_path}, device={args.device}, attn={args.attn_implementation}",
+        f"[Startup] Preloading backend: model={args.model_path}, device={args.device}, "
+        f"attn={args.attn_implementation}, quantization={args.quantization}",
         flush=True,
     )
     load_backend(
         model_path=args.model_path,
         device_str=args.device,
         attn_implementation=args.attn_implementation,
+        quantization=args.quantization,
     )
     print(
         f"[Startup] Backend preload finished in {time.monotonic() - preload_started_at:.2f}s",

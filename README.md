@@ -1,3 +1,55 @@
+
+## HOW TO INSTALL - MOSS VOICE GENERATE - WITH 4GB VRAM (GTX 1650)
+# miniconda is required
+
+tested : RTX 1650 4GB VRAM (2.1 GB vram used) + 11GB ram used
+
+```sh
+sudo apt-get install -y ffmpeg
+
+cd /home/ubuntu/DATA/TTS_STT
+git clone --recursive https://github.com/OpenMOSS/MOSS-TTS.git
+cd MOSS-TTS
+
+conda create -n moss-tts python=3.12 -y
+
+conda activate moss-tts
+pip install --extra-index-url https://download.pytorch.org/whl/cu128 -e ".[torch-runtime]"
+
+wget https://github.com/mjun0812/flash-attention-prebuild-wheels/releases/download/v0.9.0/flash_attn-2.8.3+cu128torch2.9-cp312-cp312-linux_x86_64.whl
+
+pip install flash_attn-2.8.3+cu128torch2.9-cp312-cp312-linux_x86_64.whl
+pip install bitsandbytes 
+
+python clis/moss_voice_generator_app.py --device cuda:0 --quantization int4 --port 7862  (VRAM 2.1 GB + RAM 11GB)
+
+# official https://github.com/OpenMOSS/MOSS-TTS
+# python clis/moss_voice_generator_app.py --device cpu --port 7862 (slowly)
+# python clis/moss_voice_generator_app.py --device cuda:0 --port 7862 (need more vram 6GB+)
+```
+
+
+example
+```sh
+Voice Instruction :
+Warm, cheerful 16-year-old girl with a soft melodious voice, gentle smile in her tone, relaxed pacing and clear delicate articulation
+
+Text  :
+So, I promised myself I’d leave the house early today—like, actually early, with time to spare. Instead, I spent twenty minutes looking for my keys, spilled coffee on my sleeve, and walked out right as the rain started. Honestly, it wasn’t even a bad morning once I stopped rushing. Have you ever noticed how a day feels completely different the moment you stop fighting the clock?
+Most people think a voice is just sound, a mix of pitch and volume that carries words from one person to another. In reality, it’s full of tiny habits: the slight pause before a tough answer, the drop in energy at the end of a long sentence, the warmth that shows up without trying. When you listen closely, those small imperfections are usually what make a speaker feel real.
+Good morning, everyone—here’s the quick update for Thursday, December 10, 2026. Between 8:15 AM and 11:45 AM, our team reviewed 1,240 audio clips and flagged 3.5% for background hum. If you’re uploading batch B-409, please keep the peak level near minus 3 dB and avoid heavy noise reduction. That way, the consonants stay crisp instead of sounding hollow.
+```
+
+result :
+
+<audio controls>
+  <source src="./audio_example.wav" type="audio/wav">
+  Browser not support play audio.
+</audio>
+
+
+----------------
+
 # MOSS-TTS Family
 
 <br>
